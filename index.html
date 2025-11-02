@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DoH Worker Proxy</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif; margin: 2rem; line-height: 1.5; }
+    .card { border: 1px solid #ddd; border-radius: 10px; padding: 1rem 1.2rem; max-width: 800px; }
+    input, button, textarea { font: inherit; }
+    input, textarea { width: 100%; padding: .6rem .7rem; box-sizing: border-box; }
+    button { padding: .6rem 1rem; cursor: pointer; }
+    code { background: #f6f8fa; padding: .2rem .4rem; border-radius: 6px; }
+    .muted { color: #666; }
+    .row { display: flex; gap: 0.5rem; align-items: center; }
+    .row > * { flex: 1; }
+  </style>
+</head>
+<body>
+  <h1>DoH Worker Proxy</h1>
+  <div class="card">
+    <p>This repository contains a Cloudflare Worker implementing an RFC 8484-compliant DoH proxy at <code>/dns-query</code> with upstream racing and geo-aware routing. Deploy the worker to your custom domain; set <code>DOH_UPSTREAMS</code> env to comma-separated DoH endpoints.</p>
+    <p class="muted">This page is just a placeholder for deployment and basic local checks.</p>
+  </div>
+  <h2>Quick Probe (client-side)</h2>
+  <div class="card">
+    <p>Use a reachable DoH endpoint (e.g. your Worker URL):</p>
+    <div class="row">
+      <input id="endpoint" placeholder="https://your-domain.example/dns-query" />
+      <button id="btn-run">Query A record for example.com</button>
+    </div>
+    <pre id="out" class="muted"></pre>
+  </div>
+
+  <script>
+    // Build a minimal DNS wire query for example.com A (type 1)
+    function buildDnsQuery() {
+      // Simple fixed ID, recursion desired
+      const id = (Math.random() * 0xffff) & 0xffff;
+      const header = new Uint8Array(12);
+      header[0] = (id >> 8) & 0xff;
+      header[1] = id & 0xff;
+      header[2] = 0x01; // RD
+      header[3] = 0x00;
+      header[4] = 0x00; header[5] = 0x01; // QDCOUNT=1
+      // ANCOUNT, NSCOUNT, ARCOUNT already 0
+
+      const labels = 'example.com'.split('.');
+      const qnameParts = [];
+      for (const label of labels) {
+        const len = label.length;
+        qnameParts.push(Uint8Array.of(len));
+        qnameParts.push(new TextEncoder().encode(label));
+      }
+      qnameParts.push(Uint8Array.of(0)); // root
+      const qnameLen = qnameParts.reduce((s, p) => s + p.length, 0);
+      const q = new Uint8Array(12 + qnameLen + 4);
+      q.set(header, 0);
+      let off = 12;
+      for (const part of qnameParts) { q.set(part, off); off += part.length; }
+      q[off++] = 0x00; q[off++] = 0x01; // QTYPE=A
+      q[off++] = 0x00; q[off++] = 0x01; // QCLASS=IN
+      return q;
+    }
+
+    function toB64Url(bytes) {
+      let binary = '';
+      for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+      return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+    }
+
+    const out = document.getElementById('out');
+    document.getElementById('btn-run').addEventListener('click', async () => {
+      out.textContent = 'Running...';
+      const endpoint = document.getElementById('endpoint').value.trim();
+      if (!endpoint) { out.textContent = 'Please enter an endpoint'; return; }
+      try {
+        const q = buildDnsQuery();
+        const u = new URL(endpoint);
+        u.searchParams.set('dns', toB64Url(q));
+        const res = await fetch(u.toString(), { headers: { 'accept': 'application/dns-message' } });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const buf = await res.arrayBuffer();
+        out.textContent = `Response bytes: ${buf.byteLength}`;
+      } catch (e) {
+        out.textContent = 'Error: ' + (e && e.message || e);
+      }
+    });
+  </script>
+</body>
+</html>
